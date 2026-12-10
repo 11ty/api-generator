@@ -1,4 +1,4 @@
-import * as cheerio from "cheerio";
+import { parse } from "parse5";
 import Image from "@11ty/eleventy-img";
 import Fetch from "@11ty/eleventy-fetch";
 import { isSSRFSafeURL } from "ssrfcheck";
@@ -45,7 +45,7 @@ class FindGenerator {
 
     let response = await Fetch(this.url, opts);
 
-    this.$ = cheerio.load(response);
+    this.html = response;
 
     return response;
   }
@@ -57,27 +57,46 @@ class FindGenerator {
         throw new Error("Argument passed to `findData` must be an HTML string.");
       }
 
-      this.$ = cheerio.load(rawData);
-    } else if(!this.$) {
+      this.html = rawData;
+    } else if(!this.html) {
       throw new Error("You need to call `fetch()` first.");
     }
 
-    let metas = this.$("meta[name='generator']");
+    let generator;
+    let hasGenerator = false;
+    let hasNext = false;
+    let hasNuxt = false;
 
-    for(let meta of metas) {
-      let value = meta.attribs.content;
-      return value;
+    // Depth-first walk in document order; like DOM selectors, it skips <template> content.
+    let stack = [parse(this.html)];
+    while(stack.length && !hasGenerator) {
+      let node = stack.pop();
+      let attrs = Object.fromEntries((node.attrs || []).map(({ name, value }) => [name, value]));
+
+      if(node.tagName === "meta" && attrs.name === "generator") {
+        hasGenerator = true;
+        generator = attrs.content;
+      } else if(node.tagName === "script" && attrs.src) {
+        hasNext ||= attrs.src.startsWith("/_next/");
+        hasNuxt ||= attrs.src.startsWith("/_nuxt/");
+      }
+
+      if(node.childNodes) {
+        stack.push(...node.childNodes.toReversed());
+      }
+    }
+
+    if(hasGenerator) {
+      return generator;
     }
 
     // Guess for Next.js
-    let nextScripts = this.$("script[src^='/_next/']");
-    if(nextScripts.length) {
+    if(hasNext) {
       return "Next";
     }
 
     // Guess for Nuxt
-    let nuxtScripts = this.$("script[src^='/_nuxt/']");
-    if(nuxtScripts.length) {
+    if(hasNuxt) {
       return "Nuxt";
     }
 
